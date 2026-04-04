@@ -292,7 +292,7 @@ fn load_quirks() -> HashMap<String, Quirk> {
         Quirk::lan_api_capable_light("H619C", STRIP),
         Quirk::lan_api_capable_light("H619Z", STRIP),
         Quirk::lan_api_capable_light("H7060", FLOOD),
-        Quirk::lan_api_capable_light("H6046", TV_BACK),
+        Quirk::lan_api_capable_light("H6046", TV_BACK).with_segments(15),
         Quirk::lan_api_capable_light("H6047", TV_BACK),
         Quirk::lan_api_capable_light("H6051", DESK),
         Quirk::lan_api_capable_light("H6056", STRIP_ALT),
@@ -303,8 +303,9 @@ fn load_quirks() -> HashMap<String, Quirk> {
         Quirk::lan_api_capable_light("H6066", HEX),
         Quirk::lan_api_capable_light("H6067", TRIANGLE),
         Quirk::lan_api_capable_light("H6073", FLOOR_LAMP),
-        Quirk::lan_api_capable_light("H6076", FLOOR_LAMP),
+        Quirk::lan_api_capable_light("H6076", FLOOR_LAMP).with_segments(7),
         Quirk::lan_api_capable_light("H6078", FLOOR_LAMP),
+        Quirk::lan_api_capable_light("H60B0", LIGHT_FLOOD_UP).with_segments(15),
         // H60B2 Tree Floor Lamp: 3 individually-addressable segments.
         // Segments are controlled via ptReal binary packets over LAN.
         // <https://github.com/wez/govee2mqtt/issues/493>
