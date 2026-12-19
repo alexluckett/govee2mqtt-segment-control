@@ -114,7 +114,7 @@ pub async fn sync_from_global_command(
 
 /// Handles a segment command over the LAN API for quirk-declared segment
 /// devices. Returns `Ok(false)` if the device isn't one of those, in which
-/// case the caller uses the Platform API as before.
+/// case the caller should fall back to the Platform API.
 pub async fn handle_segment_command(
     state: &StateHandle,
     device: &Device,
@@ -130,12 +130,13 @@ pub async fn handle_segment_command(
         range.end
     );
 
-    // Quirk segment devices are only controlled over LAN; the Platform API
-    // segment path has not been validated against them.
     let Some(lan_dev) = &device.lan_device else {
+        if state.get_platform_client().await.is_some() {
+            return Ok(false);
+        }
         log::warn!(
             "set segments for {device} segment {segment}: \
-             LAN device not yet discovered. \
+             LAN device not yet discovered and Platform API is not available. \
              Command dropped — try again after LAN discovery completes."
         );
         return Ok(true);
