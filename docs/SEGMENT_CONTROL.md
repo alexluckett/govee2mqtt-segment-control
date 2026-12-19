@@ -76,7 +76,7 @@ whole device. When the device is operating in segment mode, this value is
 
 Because of this, govee2mqtt cannot query the device to determine what color
 a segment is currently showing. Instead, it tracks the last color sent to
-each segment within the current session (stored in `device.segment_colors`).
+each segment within the current session (stored in `device.lan_segments`, see `src/service/lan_segments.rs`).
 
 When Home Assistant sends a brightness-only command (no color included),
 govee2mqtt scales the stored color by the new brightness level. If no color

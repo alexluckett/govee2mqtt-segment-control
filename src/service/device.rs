@@ -43,10 +43,7 @@ pub struct Device {
 
     pub last_polled: Option<DateTime<Utc>>,
 
-    /// Last color and brightness (0-100) sent to each segment via the LAN API.
-    /// devStatus returns (0,0,0) in segment mode, so we track this locally.
-    pub segment_colors: HashMap<u32, DeviceColor>,
-    pub segment_brightness: HashMap<u32, u8>,
+    pub lan_segments: crate::service::lan_segments::SegmentState,
 
     active_scene: Option<ActiveSceneInfo>,
 }
@@ -577,27 +574,6 @@ impl Device {
             .as_ref()
             .map(|info| info.supports_rgb())
             .unwrap_or(false)
-    }
-
-    pub fn supports_segmented_rgb(&self) -> Option<std::ops::Range<u32>> {
-        if let Some(quirk) = self.resolve_quirk() {
-            if let Some(count) = quirk.segment_count {
-                return Some(0..count as u32);
-            }
-        }
-        self.http_device_info
-            .as_ref()
-            .and_then(|info| info.supports_segmented_rgb())
-    }
-
-    /// Returns the segment range only when declared via a quirk.
-    /// Use this instead of supports_segmented_rgb() wherever the behaviour
-    /// has only been validated against quirk-based (LAN-only) devices, so
-    /// that Platform-API segment devices are not accidentally affected.
-    pub fn quirk_segmented_rgb(&self) -> Option<std::ops::Range<u32>> {
-        self.resolve_quirk()
-            .and_then(|q| q.segment_count)
-            .map(|count| 0..count as u32)
     }
 
     pub fn is_ble_only_device(&self) -> Option<bool> {

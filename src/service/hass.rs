@@ -8,6 +8,7 @@ use crate::lan_api::DeviceColor;
 use crate::opt_env_var;
 use crate::platform_api::{from_json, DeviceType};
 use crate::service::device::Device as ServiceDevice;
+use crate::service::lan_segments::{self, SegmentCommand};
 use crate::service::state::StateHandle;
 use crate::temperature::TemperatureScale;
 use anyhow::Context;
@@ -341,52 +342,16 @@ async fn mqtt_light_command(
         }
     }
 
-    // Sync segment entity on/off and color state in HA whenever the global
-    // light changes, since the global command applies uniformly to all LEDs.
-    // Scoped to quirk-based devices only: Platform-API segment devices may
-    // handle this themselves, and we haven't tested against them.
-    if let Some(segments) = device.quirk_segmented_rgb() {
-        if let Some(hass) = state.get_hass_client().await {
-            for seg in segments {
-                let topic = light_segment_state_topic(&device, seg);
-                let payload = if command.state == "OFF" {
-                    serde_json::json!({"state": "OFF"})
-                } else if let Some(color) = &command.color {
-                    let bri = command.brightness.unwrap_or(100);
-                    {
-                        let mut dev = state.device_mut(&device.sku, &device.id).await;
-                        dev.segment_colors.insert(seg, *color);
-                        dev.segment_brightness.insert(seg, bri);
-                    }
-                    serde_json::json!({
-                        "state": "ON",
-                        "color_mode": "rgb",
-                        "color": {"r": color.r, "g": color.g, "b": color.b},
-                        "brightness": bri,
-                    })
-                } else {
-                    // Power on or brightness-only: update stored brightness if
-                    // one was commanded, keep stored color.
-                    let color = device.segment_colors.get(&seg).copied()
-                        .unwrap_or(DeviceColor { r: 255, g: 255, b: 255 });
-                    let bri = if let Some(new_bri) = command.brightness {
-                        state.device_mut(&device.sku, &device.id).await
-                            .segment_brightness.insert(seg, new_bri);
-                        new_bri
-                    } else {
-                        device.segment_brightness.get(&seg).copied().unwrap_or(100)
-                    };
-                    serde_json::json!({
-                        "state": "ON",
-                        "color_mode": "rgb",
-                        "color": {"r": color.r, "g": color.g, "b": color.b},
-                        "brightness": bri,
-                    })
-                };
-                hass.publish_obj(&topic, &payload).await?;
-            }
-        }
-    }
+    lan_segments::sync_from_global_command(
+        &state,
+        &device,
+        SegmentCommand {
+            off: command.state == "OFF",
+            color: command.color,
+            brightness: command.brightness,
+        },
+    )
+    .await?;
 
     Ok(())
 }
@@ -405,101 +370,24 @@ async fn mqtt_light_segment_command(
     let device = state.resolve_device_for_control(&id).await?;
     let segment: u32 = segment.parse()?;
 
-    if let Some(range) = device.quirk_segmented_rgb() {
-        anyhow::ensure!(
-            range.contains(&segment),
-            "segment {segment} out of range (device has {} segments)",
-            range.end
-        );
-    }
-
     let command: HassLightCommand = from_json(&payload)?;
     log::info!("Command for {device} segment {segment}: {payload}");
 
-    // LAN API path: encode color/brightness into RGB and send via ptReal.
-    if let Some(lan_dev) = &device.lan_device {
-        log::info!("Using LAN API to control {device} segment {segment}");
-
-        let (r, g, b, ha_color, ha_brightness) = if command.state == "OFF" {
-            state.device_mut(&device.sku, &device.id).await
-                .segment_brightness.insert(segment, 0);
-            (0u8, 0u8, 0u8, DeviceColor::default(), 0u8)
-        } else if let Some(color) = &command.color {
-            let bri = command.brightness.unwrap_or(100);
-            {
-                let mut dev = state.device_mut(&device.sku, &device.id).await;
-                dev.segment_colors.insert(segment, *color);
-                dev.segment_brightness.insert(segment, bri);
-            }
-            let scale = bri as f32 / 100.0;
-            (
-                (color.r as f32 * scale) as u8,
-                (color.g as f32 * scale) as u8,
-                (color.b as f32 * scale) as u8,
-                *color,
-                bri,
-            )
-        } else {
-            // Brightness-only: scale the last color sent to this segment.
-            let stored_color = device.segment_colors.get(&segment).copied()
-                .unwrap_or(DeviceColor { r: 255, g: 255, b: 255 });
-            let bri = command.brightness.unwrap_or(100);
-            state.device_mut(&device.sku, &device.id).await
-                .segment_brightness.insert(segment, bri);
-            let scale = bri as f32 / 100.0;
-            (
-                (stored_color.r as f32 * scale) as u8,
-                (stored_color.g as f32 * scale) as u8,
-                (stored_color.b as f32 * scale) as u8,
-                stored_color,
-                bri,
-            )
-        };
-
-        lan_dev.send_segment_color_rgb(segment, r, g, b).await?;
-
-        // Publish state so HA shows accurate color/brightness and a proper toggle.
-        if let Some(hass) = state.get_hass_client().await {
-            let topic = light_segment_state_topic(&device, segment);
-            let payload = if command.state == "OFF" {
-                serde_json::json!({"state": "OFF"})
-            } else {
-                serde_json::json!({
-                    "state": "ON",
-                    "color_mode": "rgb",
-                    "color": {"r": ha_color.r, "g": ha_color.g, "b": ha_color.b},
-                    "brightness": ha_brightness,
-                })
-            };
-            hass.publish_obj(topic, &payload).await?;
-
-            // Reverse-sync: reflect aggregate segment state to the global light entity.
-            // If at least one segment is on, the global entity is ON; all off → OFF.
-            // Re-read from the authoritative store so sibling brightness values reflect
-            // all prior writes, not just the snapshot captured at handler entry.
-            if let Some(segments) = device.quirk_segmented_rgb() {
-                let fresh = state.device_by_id(&device.id).await;
-                let any_on = ha_brightness > 0
-                    || segments
-                        .filter(|&s| s != segment)
-                        .any(|s| {
-                            fresh.as_ref()
-                                .and_then(|d| d.segment_brightness.get(&s).copied())
-                                .unwrap_or(0) > 0
-                        });
-                let global_topic = light_state_topic(&device);
-                let global_payload = if any_on {
-                    serde_json::json!({"state": "ON"})
-                } else {
-                    serde_json::json!({"state": "OFF"})
-                };
-                hass.publish_obj(global_topic, &global_payload).await?;
-            }
-        }
+    if lan_segments::handle_segment_command(
+        &state,
+        &device,
+        segment,
+        SegmentCommand {
+            off: command.state == "OFF",
+            color: command.color,
+            brightness: command.brightness,
+        },
+    )
+    .await?
+    {
         return Ok(());
     }
 
-    // Platform API (cloud) path.
     if let Some(client) = state.get_platform_client().await {
         let info = device
             .http_device_info
@@ -528,11 +416,7 @@ async fn mqtt_light_segment_command(
                 .await?;
         }
     } else {
-        log::warn!(
-            "set segments for {device} segment {segment}: \
-             LAN device not yet discovered and Platform API is not available. \
-             Command dropped — try again after LAN discovery completes."
-        );
+        anyhow::bail!("set segments for {device}: Platform API is not available");
     }
 
     Ok(())
