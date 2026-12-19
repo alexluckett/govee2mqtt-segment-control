@@ -148,15 +148,60 @@ pub async fn handle_segment_command(
             .unwrap_or(WHITE);
         (color, command.brightness.unwrap_or(100))
     };
+    // Per the last LAN status. Unknown counts as on, so we never re-blank
+    // segments that might be lit.
+    let lamp_was_off = device
+        .lan_device_status
+        .as_ref()
+        .map(|status| !status.on)
+        .unwrap_or(false);
+    let powering_on = bri > 0 && lamp_was_off;
+
     {
         let mut dev = state.device_mut(&device.sku, &device.id).await;
         if !command.off && command.color.is_some() {
             dev.lan_segments.colors.insert(segment, color);
         }
         dev.lan_segments.brightness.insert(segment, bri);
+        if powering_on {
+            // The lamp was off, so every other segment is off too.
+            for s in range.clone().filter(|&s| s != segment) {
+                dev.lan_segments.brightness.insert(s, 0);
+            }
+        }
+    }
+
+    // ON if any segment is on. Re-read the store so sibling brightness
+    // reflects all prior writes, not just the snapshot captured at handler
+    // entry.
+    let fresh = state.device_by_id(&device.id).await;
+    let any_on = bri > 0
+        || range.clone().filter(|&s| s != segment).any(|s| {
+            fresh
+                .as_ref()
+                .and_then(|d| d.lan_segments.brightness.get(&s).copied())
+                .unwrap_or(0)
+                > 0
+        });
+
+    if powering_on {
+        // The lamp may restore its previous segment colors when powered on,
+        // so explicitly blank the segments that should stay off.
+        log::info!("Powering on {device} for segment {segment}");
+        state.device_power_on(device, true).await?;
+        for s in range.clone().filter(|&s| s != segment) {
+            send_segment_color(lan_dev, s, DeviceColor::default()).await?;
+        }
     }
 
     send_segment_color(lan_dev, segment, scale_color(color, bri)).await?;
+
+    if !any_on && !lamp_was_off {
+        // Every segment is now dark. Power the lamp off so that the state it
+        // reports when polled agrees, instead of it reporting on while dark.
+        log::info!("All segments of {device} are off; powering off");
+        state.device_power_on(device, false).await?;
+    }
 
     let Some(hass) = state.get_hass_client().await else {
         return Ok(true);
@@ -170,18 +215,7 @@ pub async fn handle_segment_command(
     hass.publish_obj(light_segment_state_topic(device, segment), &payload)
         .await?;
 
-    // Reflect aggregate segment state onto the whole-light entity: ON if any
-    // segment is on. Re-read the store so sibling brightness reflects all
-    // prior writes, not just the snapshot captured at handler entry.
-    let fresh = state.device_by_id(&device.id).await;
-    let any_on = bri > 0
-        || range.filter(|&s| s != segment).any(|s| {
-            fresh
-                .as_ref()
-                .and_then(|d| d.lan_segments.brightness.get(&s).copied())
-                .unwrap_or(0)
-                > 0
-        });
+    // Reflect aggregate segment state onto the whole-light entity.
     let global = if any_on { "ON" } else { "OFF" };
     hass.publish_obj(
         light_state_topic(device),
