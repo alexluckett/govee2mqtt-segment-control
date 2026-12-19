@@ -1,8 +1,9 @@
 //! Per-segment color control for LAN API devices, via `ptReal` packets.
 //!
-//! Only applies to devices whose quirk declares a `segment_count`. Devices
-//! whose segments are described by the Platform API keep using the
-//! Platform API path in `hass.rs`. See `docs/SEGMENT_CONTROL.md`.
+//! Only applies to SKUs listed in `lan_segment_count` that are reachable
+//! over the LAN. Everything else, including these SKUs when the LAN device
+//! isn't available, uses the existing code paths unchanged.
+//! See `docs/SEGMENT_CONTROL.md`.
 
 use crate::ble::Base64HexBytes;
 use crate::hass_mqtt::instance::EntityList;
@@ -35,15 +36,28 @@ pub struct SegmentCommand {
     pub brightness: Option<u8>,
 }
 
-/// The segment range declared via a quirk, if any.
-pub fn quirk_segments(device: &Device) -> Option<Range<u32>> {
-    device
-        .resolve_quirk()
-        .and_then(|q| q.segment_count)
-        .map(|count| 0..count as u32)
+/// SKUs whose segments can be addressed with the LAN `ptReal` packet
+/// below, and how many segments they have. Only add SKUs verified on
+/// hardware.
+fn lan_segment_count(sku: &str) -> Option<u32> {
+    match sku {
+        // Tree Floor Lamp. <https://github.com/wez/govee2mqtt/issues/493>
+        "H60B2" => Some(3),
+        _ => None,
+    }
 }
 
-/// Adds a light entity per quirk-declared segment. Skipped when the
+fn segment_range(device: &Device) -> Option<Range<u32>> {
+    lan_segment_count(&device.sku).map(|count| 0..count)
+}
+
+/// The LAN device and segment range, if this device's segments are
+/// controlled locally right now.
+fn lan_controlled(device: &Device) -> Option<(&LanDevice, Range<u32>)> {
+    Some((device.lan_device.as_ref()?, segment_range(device)?))
+}
+
+/// Adds a light entity per segment for supported SKUs. Skipped when the
 /// Platform API already describes segments, since the enumerator has
 /// added entities for those.
 pub async fn add_segment_entities(
@@ -58,7 +72,7 @@ pub async fn add_segment_entities(
     if platform_segments.is_some() {
         return Ok(());
     }
-    if let Some(segments) = quirk_segments(d) {
+    if let Some(segments) = segment_range(d) {
         for n in segments {
             entities.add(DeviceLight::for_device(d, state, Some(n)).await?);
         }
@@ -67,13 +81,13 @@ pub async fn add_segment_entities(
 }
 
 /// Called after a command to the whole light. That command applies to all
-/// LEDs, so reflect it onto each segment entity in HASS.
+/// LEDs, so reflect it onto each locally controlled segment entity in HASS.
 pub async fn sync_from_global_command(
     state: &StateHandle,
     device: &Device,
     command: SegmentCommand,
 ) -> anyhow::Result<()> {
-    let Some(segments) = quirk_segments(device) else {
+    let Some((_, segments)) = lan_controlled(device) else {
         return Ok(());
     };
     let Some(hass) = state.get_hass_client().await else {
@@ -112,16 +126,16 @@ pub async fn sync_from_global_command(
     Ok(())
 }
 
-/// Handles a segment command over the LAN API for quirk-declared segment
-/// devices. Returns `Ok(false)` if the device isn't one of those, in which
-/// case the caller should fall back to the Platform API.
+/// Handles a segment command over the LAN API when this device's segments
+/// are controlled locally. Returns `Ok(false)` otherwise, in which case the
+/// caller carries on with the existing Platform API path.
 pub async fn handle_segment_command(
     state: &StateHandle,
     device: &Device,
     segment: u32,
     command: SegmentCommand,
 ) -> anyhow::Result<bool> {
-    let Some(range) = quirk_segments(device) else {
+    let Some((lan_dev, range)) = lan_controlled(device) else {
         return Ok(false);
     };
     anyhow::ensure!(
@@ -129,18 +143,6 @@ pub async fn handle_segment_command(
         "segment {segment} out of range (device has {} segments)",
         range.end
     );
-
-    let Some(lan_dev) = &device.lan_device else {
-        if state.get_platform_client().await.is_some() {
-            return Ok(false);
-        }
-        log::warn!(
-            "set segments for {device} segment {segment}: \
-             LAN device not yet discovered and Platform API is not available. \
-             Command dropped — try again after LAN discovery completes."
-        );
-        return Ok(true);
-    };
 
     log::info!("Using LAN API to control {device} segment {segment}");
 

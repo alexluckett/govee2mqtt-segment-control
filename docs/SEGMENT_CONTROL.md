@@ -23,17 +23,24 @@ This was reverse-engineered and implemented in response to
 |-------|-------------------|----------|---------------------|
 | H60B2 | Tree Floor Lamp   | 3        | Yes                 |
 
-Other devices may be added to the quirks database as the binary packet format
+Other devices may be added to the list in `src/service/lan_segments.rs` as the binary packet format
 is confirmed on additional hardware.
 
 ## How It Works
 
 ### Discovery
 
-The H60B2 is registered in govee2mqtt's quirks database with a `segment_count`
-of 3. When the device is discovered via the LAN API (no API key required),
-govee2mqtt creates a separate Home Assistant MQTT light entity for each
-segment (`Segment 001`, `Segment 002`, `Segment 003`).
+The H60B2 is listed in `src/service/lan_segments.rs` with a segment count
+of 3. govee2mqtt creates a separate Home Assistant MQTT light entity for each
+segment (`Segment 001`, `Segment 002`, `Segment 003`), no API key required.
+If the Platform API already describes the device's segments, the entities it
+creates are used instead.
+
+### Fallback
+
+Segment commands use the LAN path only while the device is reachable over the
+LAN. Otherwise they go through govee2mqtt's existing Platform API segment
+handling, exactly as they would without LAN segment support.
 
 ### Command Path
 
@@ -128,11 +135,11 @@ the H60B2. Behavior on other multi-segment LAN API devices is unconfirmed.
 
 ## Adding Support for Other Devices
 
-To add LAN segment control for another device, register it in
-`src/service/quirks.rs` using the `.with_segments(N)` builder:
+To add LAN segment control for another device, add its SKU to
+`lan_segment_count()` in `src/service/lan_segments.rs`:
 
 ```rust
-Quirk::lan_api_capable_light("HXXXX", ICON).with_segments(3),
+"HXXXX" => Some(3),
 ```
 
 Replace `HXXXX` with the device SKU and `3` with the actual segment count.
