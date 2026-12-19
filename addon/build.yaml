@@ -15,6 +15,7 @@ cosign:
   # The identity is *our* identity that we use to sign this image.
   # It is used to verify the safety of reusing the cache
   identity: https://github.com/alexluckett/govee2mqtt-segment-control/.*
-  # The base_identity is the identity of the base images specified
-  # by the build_from section above
-  base_identity: https://github.com/home-assistant/docker-base/.*
+  # base_identity is intentionally unset: Home Assistant no longer publishes
+  # cosign signatures for its base images, so verifying them fails with
+  # "no signatures found". Without it the builder skips only the base image
+  # check; our own image is still signed and verified via identity above.
