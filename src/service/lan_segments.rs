@@ -12,8 +12,13 @@ use crate::lan_api::{DeviceColor, LanDevice};
 use crate::service::device::Device;
 use crate::service::hass::{light_segment_state_topic, light_state_topic};
 use crate::service::state::StateHandle;
+use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::ops::Range;
+
+/// Serializes segment commands; see `handle_segment_command`.
+static SEGMENT_COMMAND_LOCK: Lazy<tokio::sync::Mutex<()>> =
+    Lazy::new(|| tokio::sync::Mutex::new(()));
 
 const WHITE: DeviceColor = DeviceColor {
     r: 255,
@@ -128,6 +133,19 @@ pub async fn handle_segment_command(
     segment: u32,
     command: SegmentCommand,
 ) -> anyhow::Result<bool> {
+    if lan_controlled(device).is_none() {
+        return Ok(false);
+    }
+
+    // MQTT commands are dispatched concurrently, and HASS often sends one
+    // per segment at the same moment. Handle them one at a time, and re-read
+    // the device once we hold the lock, so that only the first command
+    // powers the lamp on and none of them blanks a segment another has set.
+    let _guard = SEGMENT_COMMAND_LOCK.lock().await;
+    let Some(fresh_device) = state.device_by_id(&device.id).await else {
+        return Ok(false);
+    };
+    let device = &fresh_device;
     let Some((lan_dev, range)) = lan_controlled(device) else {
         return Ok(false);
     };
