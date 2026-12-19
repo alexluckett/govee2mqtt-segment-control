@@ -1,8 +1,8 @@
 //! Per-segment color control for LAN API devices, via `ptReal` packets.
 //!
-//! Only applies to SKUs listed in `lan_segment_count` that are reachable
-//! over the LAN. Everything else, including these SKUs when the LAN device
-//! isn't available, uses the existing code paths unchanged.
+//! Only applies to devices whose quirk declares a `segment_count` and that
+//! are reachable over the LAN. Everything else, including those devices when
+//! the LAN device isn't available, uses the existing code paths unchanged.
 //! See `docs/SEGMENT_CONTROL.md`.
 
 use crate::ble::Base64HexBytes;
@@ -36,19 +36,12 @@ pub struct SegmentCommand {
     pub brightness: Option<u8>,
 }
 
-/// SKUs whose segments can be addressed with the LAN `ptReal` packet
-/// below, and how many segments they have. Only add SKUs verified on
-/// hardware.
-fn lan_segment_count(sku: &str) -> Option<u32> {
-    match sku {
-        // Tree Floor Lamp. <https://github.com/wez/govee2mqtt/issues/493>
-        "H60B2" => Some(3),
-        _ => None,
-    }
-}
-
+/// The segment range declared via the device's quirk, if any.
 fn segment_range(device: &Device) -> Option<Range<u32>> {
-    lan_segment_count(&device.sku).map(|count| 0..count)
+    device
+        .resolve_quirk()
+        .and_then(|q| q.segment_count)
+        .map(|count| 0..count as u32)
 }
 
 /// The LAN device and segment range, if this device's segments are
@@ -57,7 +50,7 @@ fn lan_controlled(device: &Device) -> Option<(&LanDevice, Range<u32>)> {
     Some((device.lan_device.as_ref()?, segment_range(device)?))
 }
 
-/// Adds a light entity per segment for supported SKUs. Skipped when the
+/// Adds a light entity per quirk-declared segment. Skipped when the
 /// Platform API already describes segments, since the enumerator has
 /// added entities for those.
 pub async fn add_segment_entities(
