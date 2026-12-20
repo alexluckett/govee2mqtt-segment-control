@@ -260,6 +260,16 @@ struct HassLightCommand {
     brightness: Option<u8>,
 }
 
+impl HassLightCommand {
+    fn segment_command(&self) -> SegmentCommand {
+        SegmentCommand {
+            off: self.state == "OFF",
+            color: self.color,
+            brightness: self.brightness,
+        }
+    }
+}
+
 /// HASS is sending a command to a light
 async fn mqtt_light_command(
     Payload(payload): Payload<String>,
@@ -342,16 +352,7 @@ async fn mqtt_light_command(
         }
     }
 
-    lan_segments::sync_from_global_command(
-        &state,
-        &device,
-        SegmentCommand {
-            off: command.state == "OFF",
-            color: command.color,
-            brightness: command.brightness,
-        },
-    )
-    .await?;
+    lan_segments::sync_from_global_command(&state, &device, command.segment_command()).await?;
 
     Ok(())
 }
@@ -373,17 +374,8 @@ async fn mqtt_light_segment_command(
     let command: HassLightCommand = from_json(&payload)?;
     log::info!("Command for {device} segment {segment}: {payload}");
 
-    if lan_segments::handle_segment_command(
-        &state,
-        &device,
-        segment,
-        SegmentCommand {
-            off: command.state == "OFF",
-            color: command.color,
-            brightness: command.brightness,
-        },
-    )
-    .await?
+    if lan_segments::handle_segment_command(&state, &device, segment, command.segment_command())
+        .await?
     {
         return Ok(());
     }

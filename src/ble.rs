@@ -239,6 +239,25 @@ impl PacketManager {
             on,
         ));
 
+        all_codecs.push(packet!(
+            &["Generic:Light"],
+            SetSegmentColor,
+            SetSegmentColor,
+            0x33,
+            0x05,
+            0x15,
+            0x01,
+            r,
+            g,
+            b,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            segments,
+        ));
+
         Self {
             codec_by_sku: Mutex::new(HashMap::new()),
             all_codecs: all_codecs.into_iter().map(Arc::new).collect(),
@@ -423,12 +442,26 @@ pub struct SetDevicePower {
     pub on: bool,
 }
 
+/// Sets the color of one or more segments of an RGBIC light.
+/// For reference, see:
+/// <https://github.com/wez/govee2mqtt/issues/105>
+/// <https://github.com/Galorhallen/govee-local-api>
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct SetSegmentColor {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    /// Bitmask of the segments to set: bit N is segment N.
+    pub segments: u16,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GoveeBlePacket {
     Generic(HexBytes),
     #[allow(unused)] // can remove if/when SetSceneCode::decode has an impl
     SetSceneCode(SetSceneCode),
     SetDevicePower(SetDevicePower),
+    SetSegmentColor(SetSegmentColor),
     SetHumidifierNightlight(SetHumidifierNightlightParams),
     NotifyHumidifierMode(NotifyHumidifierMode),
     SetHumidifierMode(SetHumidifierMode),
@@ -577,6 +610,38 @@ mod test {
                 b: 42,
                 brightness: 100,
             }),
+        );
+        round_trip(
+            "Generic:Light",
+            &SetSegmentColor {
+                r: 1,
+                g: 2,
+                b: 3,
+                segments: 0x0201,
+            },
+            GoveeBlePacket::SetSegmentColor(SetSegmentColor {
+                r: 1,
+                g: 2,
+                b: 3,
+                segments: 0x0201,
+            }),
+        );
+    }
+
+    #[test]
+    fn segment_color_packet() {
+        assert_eq!(
+            MGR.encode_for_sku(
+                "Generic:Light",
+                &SetSegmentColor {
+                    r: 1,
+                    g: 2,
+                    b: 3,
+                    segments: 0x0201,
+                }
+            )
+            .unwrap(),
+            vec![0x33, 0x05, 0x15, 0x01, 1, 2, 3, 0, 0, 0, 0, 0, 0x01, 0x02, 0, 0, 0, 0, 0, 0x21]
         );
     }
 
